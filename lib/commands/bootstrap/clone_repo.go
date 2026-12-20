@@ -1,9 +1,11 @@
 package bootstrap
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 
 	"github.com/pol-rivero/doot/lib/common/log"
 	. "github.com/pol-rivero/doot/lib/types"
@@ -20,13 +22,38 @@ func CloneRepoOrExit(repo string, dotfilesDir AbsolutePath) {
 		return
 	}
 
+	if err := createCloneDir(dotfilesDir); err != nil {
+		log.Fatal("Failed to create bootstrap directory %s: %v", dotfilesDir, err)
+	}
+
 	repoDirName := filepath.Base(dotfilesDir.Str())
 	gitUrl := getGitUrl(repo)
 	log.Info("Cloning repository %s into %s (%s)", gitUrl, dotfilesDir, repoDirName)
 
 	err := utils.RunCommand(dotfilesDir.Parent(), "git", "clone", "--recurse-submodules", "--", gitUrl, repoDirName)
 	if err != nil {
+		cleanupCloneDir(dotfilesDir)
 		log.Fatal("Failed to clone repository: %v", err)
+	}
+}
+
+func createCloneDir(dir AbsolutePath) error {
+	err := os.Mkdir(dir.Str(), 0o777)
+	if !os.IsPermission(err) || runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return err
+	}
+
+	const script = `PATH=/usr/bin:/bin:/usr/sbin:/sbin
+mkdir -m 700 "$1" && chown -h "$2" "$1"`
+	owner := fmt.Sprintf("%d:%d", os.Geteuid(), os.Getegid())
+	reason := fmt.Sprintf("Creating %s", dir)
+	return utils.RunCommandAsRoot(dir.Parent(), reason, "/bin/sh", "-c", script, "doot", dir.Str(), owner)
+}
+
+func cleanupCloneDir(dotfilesDir AbsolutePath) {
+	cleanupErr := os.Remove(dotfilesDir.Str())
+	if cleanupErr != nil && !os.IsNotExist(cleanupErr) {
+		log.Warning("Could not remove %s after failed clone: %v", dotfilesDir, cleanupErr)
 	}
 }
 
